@@ -1,0 +1,3 @@
+python -m venv ivcam_env
+ivcam_env\Scripts\activate
+pip install numpy==1.25.2 opencv-python face_recognition
