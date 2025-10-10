@@ -3,9 +3,11 @@ import face_recognition
 import os
 import pickle
 import numpy as np
+from threading import Thread
+from queue import Queue
 
 # =============================
-# CONFIGURACIÓN GLOBAL
+# CONFIGURACIÓN GLOBAL OPTIMIZADA
 # =============================
 DATA_DIR = "faces"
 if not os.path.exists(DATA_DIR):
@@ -13,9 +15,9 @@ if not os.path.exists(DATA_DIR):
 
 ENCODINGS_FILE = os.path.join(DATA_DIR, "encodings.pkl")
 
-# Parámetros de sensibilidad
+# Parámetros optimizados para velocidad
 TOLERANCE = 0.45
-MIN_SAMPLES = 3
+MIN_SAMPLES = 2  # OPTIMIZADO: Reducido de 3 a 2
 CONFIDENCE_THRESHOLD = 0.55
 
 # Parámetros de calidad
@@ -23,6 +25,45 @@ BLUR_THRESHOLD = 50
 MIN_BRIGHTNESS = 30
 MAX_BRIGHTNESS = 230
 MIN_FACE_SIZE = 60
+
+# Parámetros de rendimiento
+FRAME_SKIP = 2  # NUEVO: Procesar cada 3 frames (0, 1, 2 = cada 3)
+RESIZE_SCALE = 0.25  # OPTIMIZADO: Reducido de 0.5 a 0.25
+
+
+# =============================
+# CLASE DE STREAMING OPTIMIZADA
+# =============================
+class WebcamStream:
+    """Captura frames en un thread separado para mejor rendimiento"""
+    def __init__(self, src=0):
+        self.stream = cv2.VideoCapture(src, cv2.CAP_DSHOW)
+        self.stream.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        self.stream.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        self.stream.set(cv2.CAP_PROP_FPS, 30)
+        self.stream.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        
+        (self.grabbed, self.frame) = self.stream.read()
+        self.stopped = False
+        self.q = Queue(maxsize=2)
+
+    def start(self):
+        Thread(target=self.update, args=(), daemon=True).start()
+        return self
+
+    def update(self):
+        while not self.stopped:
+            if not self.grabbed:
+                self.stop()
+            else:
+                (self.grabbed, self.frame) = self.stream.read()
+
+    def read(self):
+        return self.frame
+
+    def stop(self):
+        self.stopped = True
+        self.stream.release()
 
 
 # =============================
@@ -44,7 +85,6 @@ def get_camera_index():
                 print(f"  Índice {i}: Resolución {int(width)}x{int(height)} - Backend: {backend_name}")
                 cap.release()
                 
-                # Usar la primera cámara que funcione
                 if i >= 0:
                     print(f"✅ Usando cámara en índice {i}")
                     return i
@@ -72,12 +112,11 @@ def configure_camera(cap):
     return cap
 
 
-# Índice de cámara detectado
 CAM_INDEX = get_camera_index()
 
 
 # =============================
-# CARGAR / GUARDAR DATOS
+# CARGAR / GUARDAR DATOS OPTIMIZADO
 # =============================
 if os.path.exists(ENCODINGS_FILE):
     with open(ENCODINGS_FILE, "rb") as f:
@@ -85,9 +124,39 @@ if os.path.exists(ENCODINGS_FILE):
 else:
     known_faces = {}
 
+# NUEVO: Cache de encodings como numpy array para comparaciones más rápidas
+known_encodings_cache = None
+known_names_cache = None
+
+def rebuild_cache():
+    """Reconstruye el cache de encodings como numpy arrays"""
+    global known_encodings_cache, known_names_cache
+    
+    encodings_list = []
+    names_list = []
+    
+    for name, encs in known_faces.items():
+        for e in encs:
+            encodings_list.append(e)
+            names_list.append(name)
+    
+    if encodings_list:
+        known_encodings_cache = np.array(encodings_list)
+        known_names_cache = names_list
+    else:
+        known_encodings_cache = None
+        known_names_cache = None
+    
+    print(f"🔄 Cache actualizado: {len(encodings_list)} encodings")
+
 def save_encodings():
     with open(ENCODINGS_FILE, "wb") as f:
         pickle.dump(known_faces, f)
+    rebuild_cache()
+
+
+# Construir cache inicial
+rebuild_cache()
 
 
 # =============================
@@ -148,7 +217,6 @@ def register_face(name):
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         boxes = face_recognition.face_locations(rgb, model="hog")
 
-        # Mostrar progreso
         info_text = f"Muestras: {len(captured_encodings)}/{samples_needed}"
         cv2.putText(frame, info_text, (10, 30), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
@@ -182,10 +250,8 @@ def register_face(name):
                         captured_encodings.append(encodings[0])
                         print(f"✓ Muestra {len(captured_encodings)}/{samples_needed} capturada")
                         
-                        if len(captured_encodings) == 1:
+                        if len(captured_encodings) == 1 and samples_needed > 1:
                             print("  💡 Gira ligeramente la cabeza a la izquierda")
-                        elif len(captured_encodings) == 2:
-                            print("  💡 Ahora gira ligeramente a la derecha")
                 else:
                     print(f"✗ {msg}")
             else:
@@ -234,63 +300,90 @@ def list_registered_faces():
 
 
 # =============================
-# RECONOCIMIENTO FACIAL
+# RECONOCIMIENTO FACIAL OPTIMIZADO
 # =============================
 def recognize_faces():
-    cap = cv2.VideoCapture(CAM_INDEX, cv2.CAP_DSHOW)
-    cap = configure_camera(cap)
+    # OPTIMIZADO: Usar WebcamStream con threading
+    vs = WebcamStream(src=CAM_INDEX).start()
     
-    if not cap.isOpened():
-        print("❌ Error: No se pudo abrir la cámara")
-        return
-    
-    print("\n🟢 Modo reconocimiento activo")
+    print("\n🟢 Modo reconocimiento activo (OPTIMIZADO)")
     print("   Presiona 'q' para salir")
+    print(f"⚡ Optimizaciones activas:")
+    print(f"   • Resolución procesamiento: {RESIZE_SCALE}x")
+    print(f"   • Frames procesados: 1 de cada {FRAME_SKIP + 1}")
+    print(f"   • Threading: Activado")
+    print(f"   • Muestras por persona: {MIN_SAMPLES}")
 
-    known_encodings, known_names = [], []
-    for name, encs in known_faces.items():
-        for e in encs:
-            known_encodings.append(e)
-            known_names.append(name)
-
-    if not known_encodings:
+    if known_encodings_cache is None:
         print("✗ No hay caras registradas. Registra al menos una cara primero.")
-        cap.release()
+        vs.stop()
         return
 
-    print(f"📊 Cargadas {len(known_faces)} personas con {len(known_encodings)} muestras totales")
+    print(f"📊 Cargadas {len(known_faces)} personas con {len(known_encodings_cache)} muestras totales")
 
     frame_count = 0
-    process_this_frame = True
+    boxes = []
+    encodings = []
+    
+    # Cache para distancias (evita recalcular)
+    distance_cache = {}
+    
+    import time
+    fps_start = time.time()
+    fps_counter = 0
+    current_fps = 0
     
     while True:
-        ret, frame = cap.read()
-        if not ret:
+        frame = vs.read()
+        if frame is None:
             print("⚠️ Error al leer frame de la cámara")
             break
 
-        if process_this_frame:
-            small_frame = cv2.resize(frame, (0, 0), fx=0.5, fy=0.5)
+        frame_count += 1
+        fps_counter += 1
+
+        # OPTIMIZADO: Procesar solo cada N frames
+        if frame_count % (FRAME_SKIP + 1) == 0:
+            # OPTIMIZADO: Reducir resolución más agresivamente
+            small_frame = cv2.resize(frame, (0, 0), fx=RESIZE_SCALE, fy=RESIZE_SCALE)
             rgb = cv2.cvtColor(small_frame, cv2.COLOR_BGR2RGB)
             
             boxes = face_recognition.face_locations(rgb, model="hog")
             encodings = face_recognition.face_encodings(rgb, boxes)
             
-            boxes = [(top*2, right*2, bottom*2, left*2) for (top, right, bottom, left) in boxes]
+            # Escalar coordenadas de vuelta
+            scale_factor = int(1 / RESIZE_SCALE)
+            boxes = [(top*scale_factor, right*scale_factor, 
+                     bottom*scale_factor, left*scale_factor) 
+                    for (top, right, bottom, left) in boxes]
 
-        process_this_frame = not process_this_frame
+        # Calcular FPS cada segundo
+        if time.time() - fps_start > 1.0:
+            current_fps = fps_counter
+            fps_counter = 0
+            fps_start = time.time()
 
+        # Dibujar resultados (esto se hace en cada frame para fluidez visual)
         for (top, right, bottom, left), encoding in zip(boxes, encodings):
-            distances = face_recognition.face_distance(known_encodings, encoding)
+            # OPTIMIZADO: Usar numpy array cacheado
+            distances = face_recognition.face_distance(known_encodings_cache, encoding)
             best_idx = np.argmin(distances)
             best_dist = distances[best_idx]
             confidence = 1 - best_dist
 
             if best_dist <= CONFIDENCE_THRESHOLD:
-                name = known_names[best_idx]
+                name = known_names_cache[best_idx]
                 
-                person_distances = [d for d, n in zip(distances, known_names) if n == name]
-                avg_distance = np.mean(person_distances)
+                # OPTIMIZADO: Usar cache para person_distances
+                cache_key = f"{name}_{hash(encoding.tobytes())}"
+                if cache_key not in distance_cache:
+                    person_distances = [d for d, n in zip(distances, known_names_cache) if n == name]
+                    distance_cache[cache_key] = np.mean(person_distances)
+                    # Limitar tamaño del cache
+                    if len(distance_cache) > 100:
+                        distance_cache.clear()
+                
+                avg_distance = distance_cache.get(cache_key, best_dist)
                 
                 if avg_distance <= CONFIDENCE_THRESHOLD:
                     color = (0, 255, 0)
@@ -307,25 +400,26 @@ def recognize_faces():
             cv2.putText(frame, label, (left + 8, bottom - 10),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
 
-        info = f"Personas: {len(known_faces)} | Tolerancia: {TOLERANCE}"
+        # Información optimizada en pantalla
+        info = f"FPS: {current_fps} | Personas: {len(known_faces)}"
         cv2.putText(frame, info, (10, 30),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
         
         cv2.putText(frame, "Presiona 'Q' para salir", (10, 60),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1)
 
-        cv2.imshow("Reconocimiento Facial", frame)
+        cv2.imshow("Reconocimiento Facial (Optimizado)", frame)
         
         if cv2.waitKey(1) & 0xFF in [ord('q'), ord('Q')]:
             break
 
-    cap.release()
+    vs.stop()
     cv2.destroyAllWindows()
     print("\n✅ Reconocimiento detenido")
 
 
 # =============================
-# AJUSTE DE PARÁMETROS DE CALIDAD
+# AJUSTE DE PARÁMETROS
 # =============================
 def adjust_quality_settings():
     global BLUR_THRESHOLD, MIN_BRIGHTNESS, MAX_BRIGHTNESS, MIN_FACE_SIZE
@@ -398,9 +492,37 @@ def adjust_tolerance():
         print("✗ Valor inválido. Debe ser un número.")
 
 
-# =============================
-# CAMBIAR CÁMARA MANUALMENTE
-# =============================
+def adjust_performance():
+    global FRAME_SKIP, RESIZE_SCALE
+    print("\n" + "="*50)
+    print("⚡ AJUSTE DE RENDIMIENTO")
+    print("="*50)
+    print(f"Frame skip actual: {FRAME_SKIP} (procesa 1 de cada {FRAME_SKIP + 1})")
+    print(f"Escala de resize: {RESIZE_SCALE}")
+    print("\n💡 Valores recomendados:")
+    print("   Frame skip: 1-3 (mayor = más rápido, menos fluido)")
+    print("   Resize: 0.20-0.30 (menor = más rápido, menos preciso)")
+    print("="*50)
+    
+    try:
+        choice = input("\n¿Qué ajustar? (1=Frame skip, 2=Resize, Enter=Volver): ").strip()
+        
+        if choice == "1":
+            new_skip = input(f"Nuevo frame skip [actual: {FRAME_SKIP}]: ").strip()
+            if new_skip:
+                FRAME_SKIP = int(new_skip)
+                print(f"✅ Frame skip ajustado a {FRAME_SKIP}")
+                
+        elif choice == "2":
+            new_scale = input(f"Nueva escala resize [actual: {RESIZE_SCALE}]: ").strip()
+            if new_scale:
+                RESIZE_SCALE = float(new_scale)
+                print(f"✅ Escala resize ajustada a {RESIZE_SCALE}")
+                
+    except ValueError:
+        print("✗ Valor inválido")
+
+
 def change_camera():
     global CAM_INDEX
     print("\n" + "="*40)
@@ -443,6 +565,7 @@ def change_camera():
 def main_menu():
     print("\n" + "="*50)
     print("  🎭 SISTEMA DE RECONOCIMIENTO FACIAL")
+    print("  ⚡ VERSIÓN OPTIMIZADA")
     print("="*50)
     
     while True:
@@ -456,6 +579,7 @@ def main_menu():
         print("5 - ⚙️  Ajustar sensibilidad")
         print("6 - 📹 Cambiar cámara")
         print("7 - 🎚️  Ajustar calidad de imagen")
+        print("8 - ⚡ Ajustar rendimiento")
         print("q - 🚪 Salir")
         print("─"*50)
 
@@ -489,6 +613,9 @@ def main_menu():
             
         elif op == "7":
             adjust_quality_settings()
+            
+        elif op == "8":
+            adjust_performance()
             
         elif op == "q":
             print("\n" + "="*50)
